@@ -4,7 +4,7 @@ import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import path from 'path';
 import { fileURLToPath } from 'url';
-
+import authRoutes from './routes/authRoutes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -55,7 +55,6 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-import authRoutes from './routes/authRoutes.js';
 // API routes
 app.use('/api/auth', authRoutes);
 
