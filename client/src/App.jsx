@@ -6,6 +6,7 @@ import LoadingSpinner from './components/LoadingSpinner';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import Dashboard from './pages/Dashboard';
+import { ChatProvider } from './context/ChatContext';
 
 const PublicRoute = ({ children }) => {
   const { user, loading } = useAuth();
@@ -16,6 +17,7 @@ const PublicRoute = ({ children }) => {
 function App() {
   return (
     <AuthProvider>
+      <ChatProvider>
       <BrowserRouter>
         <Toaster position="top-right" />
         <Routes>
@@ -46,6 +48,7 @@ function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </BrowserRouter>
+      </ChatProvider>
     </AuthProvider>
   );
 }
