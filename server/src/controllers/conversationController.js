@@ -1,5 +1,6 @@
 import Conversation from '../models/Conversation.js';
 import User from '../models/User.js';
+import '../models/Message.js'; // <-- add this line
 
 const USER_FIELDS = 'fullName username profilePicture bio isOnline lastSeen';
 
