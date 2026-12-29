@@ -7,6 +7,7 @@ import UserAvatar from '../components/UserAvatar';
 import ProfileModal from '../components/ProfileModal';
 import UserSearch from '../components/UserSearch';
 import ConversationItem from '../components/ConversationItem';
+import ChatWindow from '../components/ChatWindow';
 
 const Dashboard = () => {
   const { user, logout } = useAuth();
@@ -131,6 +132,10 @@ const Dashboard = () => {
       <main className="hidden md:flex flex-1 flex-col">
         {activeConversation ? (
           <>
+          <ChatWindow
+            conversation={activeConversation}
+            onBack={() => setActiveConversation(null)}
+          />
             <header className="flex items-center gap-3 px-6 py-3.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
               <UserAvatar
                 user={
