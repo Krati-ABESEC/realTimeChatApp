@@ -7,6 +7,7 @@ import Login from './pages/Login';
 import Register from './pages/Register';
 import Dashboard from './pages/Dashboard';
 import { ChatProvider } from './context/ChatContext';
+import { SocketProvider } from './context/SocketContext';
 
 const PublicRoute = ({ children }) => {
   const { user, loading } = useAuth();
@@ -17,6 +18,7 @@ const PublicRoute = ({ children }) => {
 function App() {
   return (
     <AuthProvider>
+      <SocketProvider>
       <ChatProvider>
       <BrowserRouter>
         <Toaster position="top-right" />
@@ -49,6 +51,7 @@ function App() {
         </Routes>
       </BrowserRouter>
       </ChatProvider>
+      </SocketProvider>
     </AuthProvider>
   );
 }
