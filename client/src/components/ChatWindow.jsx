@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
-import { Send, ArrowLeft } from 'lucide-react';
+import {
+  Send,
+  ArrowLeft,
+  Reply,
+  Pencil,
+  Trash2,
+  X,
+  Check,
+  CheckCheck,
+} from 'lucide-react';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
@@ -15,7 +24,12 @@ const ChatWindow = ({ conversation, onBack }) => {
   const [messages, setMessages] = useState([]);
   const [text, setText] = useState('');
   const [loading, setLoading] = useState(true);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   const [typingUser, setTypingUser] = useState(null);
+
+  const [replyingTo, setReplyingTo] = useState(null);
+  const [editingMessage, setEditingMessage] = useState(null);
 
   const bottomRef = useRef(null);
   const typingTimeoutRef = useRef(null);
@@ -24,14 +38,20 @@ const ChatWindow = ({ conversation, onBack }) => {
     ? null
     : conversation.participants.find((p) => p._id !== user?._id);
 
-  // Fetch message history
+  // Initial fetch of latest messages
   useEffect(() => {
     let active = true;
     const fetchMessages = async () => {
       setLoading(true);
+      setReplyingTo(null);
+      setEditingMessage(null);
+      setText('');
       try {
-        const { data } = await api.get(`/messages/${conversation._id}`);
-        if (active) setMessages(data.messages || []);
+        const { data } = await api.get(`/messages/${conversation._id}?limit=30`);
+        if (active) {
+          setMessages(data.messages || []);
+          setHasMore(Boolean(data.hasMore));
+        }
       } catch {
         toast.error('Failed to load messages.');
       } finally {
@@ -45,7 +65,38 @@ const ChatWindow = ({ conversation, onBack }) => {
     };
   }, [conversation._id]);
 
-  // Join Socket.IO room & listen for real-time events
+  // Mark unread incoming messages as read when viewing conversation
+  useEffect(() => {
+    if (!messages.length || !user?._id) return;
+    const unread = messages.filter(
+      (m) =>
+        (m.senderId?._id || m.senderId) !== user._id &&
+        !m.readBy?.some((id) => (id._id || id) === user._id)
+    );
+    unread.forEach((m) => {
+      api.put(`/messages/${m._id}/read`).catch(() => {});
+    });
+  }, [messages, user?._id]);
+
+  // Load older messages (pagination)
+  const handleLoadOlder = async () => {
+    if (!messages.length || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const oldest = messages[0].createdAt;
+      const { data } = await api.get(
+        `/messages/${conversation._id}?limit=30&before=${encodeURIComponent(oldest)}`
+      );
+      setMessages((prev) => [...(data.messages || []), ...prev]);
+      setHasMore(Boolean(data.hasMore));
+    } catch {
+      toast.error('Could not load older messages.');
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
+  // Socket.IO room & real-time listeners
   useEffect(() => {
     if (!socket) return;
 
@@ -66,6 +117,34 @@ const ChatWindow = ({ conversation, onBack }) => {
       );
     };
 
+    const handleMessageUpdated = (updatedMsg) => {
+      if (updatedMsg.conversationId !== conversation._id) return;
+
+      setMessages((prev) =>
+        prev.map((m) => (m._id === updatedMsg._id ? updatedMsg : m))
+      );
+
+      setConversations((prev) =>
+        prev.map((c) =>
+          c._id === conversation._id && c.lastMessage?._id === updatedMsg._id
+            ? { ...c, lastMessage: updatedMsg }
+            : c
+        )
+      );
+    };
+
+    const handleMessageRead = ({ conversationId, messageId, userId }) => {
+      if (conversationId !== conversation._id) return;
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m._id !== messageId) return m;
+          const already = m.readBy?.some((id) => (id._id || id) === userId);
+          if (already) return m;
+          return { ...m, readBy: [...(m.readBy || []), userId] };
+        })
+      );
+    };
+
     const handleTyping = ({ conversationId, fullName }) => {
       if (conversationId === conversation._id) setTypingUser(fullName);
     };
@@ -75,21 +154,27 @@ const ChatWindow = ({ conversation, onBack }) => {
     };
 
     socket.on('receive_message', handleReceiveMessage);
+    socket.on('message_updated', handleMessageUpdated);
+    socket.on('message_read', handleMessageRead);
     socket.on('user_typing', handleTyping);
     socket.on('user_stopped_typing', handleStopTyping);
 
     return () => {
       socket.emit('leave_conversation', conversation._id);
       socket.off('receive_message', handleReceiveMessage);
+      socket.off('message_updated', handleMessageUpdated);
+      socket.off('message_read', handleMessageRead);
       socket.off('user_typing', handleTyping);
       socket.off('user_stopped_typing', handleStopTyping);
     };
   }, [socket, conversation._id, setConversations]);
 
-  // Auto-scroll to latest message
+  // Auto-scroll to bottom when new messages arrive
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, typingUser]);
+    if (!loadingOlder) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages.length, typingUser, loadingOlder]);
 
   const handleInputChange = (e) => {
     setText(e.target.value);
@@ -102,17 +187,54 @@ const ChatWindow = ({ conversation, onBack }) => {
     }, 1200);
   };
 
+  const handleStartEdit = (msg) => {
+    setReplyingTo(null);
+    setEditingMessage(msg);
+    setText(msg.text);
+  };
+
+  const handleDelete = async (msg) => {
+    try {
+      const { data } = await api.delete(`/messages/${msg._id}`);
+      setMessages((prev) => prev.map((m) => (m._id === msg._id ? data.message : m)));
+    } catch (error) {
+      toast.error(error.response?.data?.message || 'Failed to delete message.');
+    }
+  };
+
   const handleSend = async (e) => {
     e.preventDefault();
     const trimmed = text.trim();
     if (!trimmed) return;
 
-    setText('');
     socket?.emit('typing_stop', conversation._id);
+
+    // Edit flow
+    if (editingMessage) {
+      try {
+        const { data } = await api.put(`/messages/${editingMessage._id}`, {
+          text: trimmed,
+        });
+        setMessages((prev) =>
+          prev.map((m) => (m._id === editingMessage._id ? data.message : m))
+        );
+        setEditingMessage(null);
+        setText('');
+      } catch (error) {
+        toast.error(error.response?.data?.message || 'Failed to edit message.');
+      }
+      return;
+    }
+
+    // New message flow
+    const replyId = replyingTo?._id || null;
+    setText('');
+    setReplyingTo(null);
 
     try {
       const { data } = await api.post(`/messages/${conversation._id}`, {
         text: trimmed,
+        replyTo: replyId,
       });
 
       setMessages((prev) => {
@@ -163,6 +285,18 @@ const ChatWindow = ({ conversation, onBack }) => {
 
       {/* Messages */}
       <div className="flex-1 overflow-y-auto px-4 md:px-6 py-4 space-y-3">
+        {hasMore && (
+          <div className="flex justify-center">
+            <button
+              onClick={handleLoadOlder}
+              disabled={loadingOlder}
+              className="rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+            >
+              {loadingOlder ? 'Loading...' : 'Load older messages'}
+            </button>
+          </div>
+        )}
+
         {loading ? (
           <p className="text-center text-sm text-slate-400 py-8">Loading messages...</p>
         ) : messages.length === 0 ? (
@@ -171,8 +305,10 @@ const ChatWindow = ({ conversation, onBack }) => {
           </p>
         ) : (
           messages.map((msg) => {
-            const isMine =
-              (msg.senderId?._id || msg.senderId) === user?._id;
+            const isMine = (msg.senderId?._id || msg.senderId) === user?._id;
+            const isReadByOther = msg.readBy?.some(
+              (id) => (id._id || id) !== user?._id
+            );
             const time = new Date(msg.createdAt).toLocaleTimeString([], {
               hour: '2-digit',
               minute: '2-digit',
@@ -181,8 +317,37 @@ const ChatWindow = ({ conversation, onBack }) => {
             return (
               <div
                 key={msg._id}
-                className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
+                className={`group flex items-end gap-1.5 ${
+                  isMine ? 'justify-end' : 'justify-start'
+                }`}
               >
+                {/* Hover actions for own messages */}
+                {!msg.isDeleted && isMine && (
+                  <div className="hidden group-hover:flex items-center gap-0.5 text-slate-400">
+                    <button
+                      onClick={() => setReplyingTo(msg)}
+                      title="Reply"
+                      className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Reply className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      onClick={() => handleStartEdit(msg)}
+                      title="Edit"
+                      className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      onClick={() => handleDelete(msg)}
+                      title="Delete"
+                      className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 hover:text-red-500 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
                 <div
                   className={`max-w-[75%] rounded-2xl px-4 py-2 text-sm shadow-sm ${
                     isMine
@@ -190,21 +355,93 @@ const ChatWindow = ({ conversation, onBack }) => {
                       : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-sm border border-slate-200 dark:border-slate-700'
                   }`}
                 >
-                  <p className="whitespace-pre-wrap break-words">{msg.text}</p>
-                  <span
-                    className={`block text-[10px] mt-1 text-right ${
+                  {/* Quoted Reply */}
+                  {msg.replyTo && !msg.isDeleted && (
+                    <div
+                      className={`mb-1.5 rounded-lg border-l-2 px-2.5 py-1 text-xs ${
+                        isMine
+                          ? 'bg-indigo-700/60 border-indigo-300 text-indigo-100'
+                          : 'bg-slate-100 dark:bg-slate-900/60 border-indigo-500 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <span className="font-semibold block">
+                        {msg.replyTo.senderId?.fullName || 'User'}
+                      </span>
+                      <span className="truncate block">
+                        {msg.replyTo.isDeleted
+                          ? 'Deleted message'
+                          : msg.replyTo.text}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Message Content */}
+                  {msg.isDeleted ? (
+                    <p className="italic opacity-70">This message was deleted</p>
+                  ) : (
+                    <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                  )}
+
+                  {/* Meta: time, edited, read receipts */}
+                  <div
+                    className={`flex items-center justify-end gap-1 text-[10px] mt-1 ${
                       isMine ? 'text-indigo-200' : 'text-slate-400'
                     }`}
                   >
-                    {time}
-                  </span>
+                    {msg.isEdited && !msg.isDeleted && <span>(edited)</span>}
+                    <span>{time}</span>
+                    {isMine &&
+                      !msg.isDeleted &&
+                      (isReadByOther ? (
+                        <CheckCheck className="h-3.5 w-3.5 text-sky-300" />
+                      ) : (
+                        <Check className="h-3.5 w-3.5" />
+                      ))}
+                  </div>
                 </div>
+
+                {/* Reply action for received messages */}
+                {!msg.isDeleted && !isMine && (
+                  <button
+                    onClick={() => setReplyingTo(msg)}
+                    title="Reply"
+                    className="hidden group-hover:flex p-1 rounded text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Reply className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
             );
           })
         )}
         <div ref={bottomRef} />
       </div>
+
+      {/* Reply / Edit Banner */}
+      {(replyingTo || editingMessage) && (
+        <div className="flex items-center justify-between gap-2 px-4 py-2 bg-indigo-50 dark:bg-indigo-950/40 border-t border-indigo-200 dark:border-indigo-900 text-xs">
+          <div className="min-w-0">
+            <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+              {editingMessage
+                ? 'Editing message'
+                : `Replying to ${replyingTo.senderId?.fullName || 'User'}`}
+            </span>
+            <p className="truncate text-slate-600 dark:text-slate-300">
+              {editingMessage ? editingMessage.text : replyingTo.text}
+            </p>
+          </div>
+          <button
+            onClick={() => {
+              setReplyingTo(null);
+              setEditingMessage(null);
+              setText('');
+            }}
+            className="p-1 rounded hover:bg-indigo-100 dark:hover:bg-indigo-900/60 cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       {/* Input Bar */}
       <form
@@ -215,7 +452,7 @@ const ChatWindow = ({ conversation, onBack }) => {
           type="text"
           value={text}
           onChange={handleInputChange}
-          placeholder="Type a message..."
+          placeholder={editingMessage ? 'Edit your message...' : 'Type a message...'}
           className="flex-1 rounded-full border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-4 py-2.5 text-sm outline-none focus:border-indigo-500"
         />
         <button
