@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 import { Server } from 'socket.io';
 import app from './app.js';
 import connectDB from './config/db.js';
+import { setupSocket } from './sockets/socketHandler.js';
 
 dotenv.config();
 
@@ -18,6 +19,7 @@ const io = new Server(server, {
 });
 
 app.set('io', io);
+setupSocket(io);
 
 const startServer = async () => {
   await connectDB();
