@@ -117,7 +117,7 @@ const Dashboard = () => {
       : null;
 
   return (
-    <div className="h-screen flex bg-slate-50 dark:bg-slate-950 overflow-hidden">
+    <div className="h-dvh flex bg-slate-50 dark:bg-slate-950 overflow-hidden">
       {/* LEFT SIDEBAR */}
       <aside className="w-full md:w-80 lg:w-96 flex flex-col bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 shrink-0">
         {/* Sidebar Header */}

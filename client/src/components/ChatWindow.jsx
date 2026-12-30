@@ -12,6 +12,7 @@ import {
   Paperclip,
   FileText,
   Download,
+  Search,
 } from 'lucide-react';
 
 import api from '../services/api';
@@ -38,6 +39,10 @@ const ChatWindow = ({ conversation, onBack }) => {
   const [selectedFile, setSelectedFile] = useState(null);
   const [filePreview, setFilePreview] = useState(null);
   const [uploading, setUploading] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState([]);
+  const [searching, setSearching] = useState(false);
   const fileInputRef = useRef(null);
 
   const bottomRef = useRef(null);
@@ -186,6 +191,29 @@ const ChatWindow = ({ conversation, onBack }) => {
     }
   }, [messages.length, typingUser, loadingOlder]);
 
+  useEffect(() => {
+    if (!searchOpen || !searchQuery.trim()) {
+      setSearchResults([]);
+      return;
+    }
+
+    const timer = setTimeout(async () => {
+      setSearching(true);
+      try {
+        const { data } = await api.get(
+          `/search/messages?q=${encodeURIComponent(searchQuery.trim())}&conversationId=${conversation._id}`
+        );
+        setSearchResults(data.messages || []);
+      } catch {
+        setSearchResults([]);
+      } finally {
+        setSearching(false);
+      }
+    }, 300);
+
+    return () => clearTimeout(timer);
+  }, [searchOpen, searchQuery, conversation._id]);
+
   const handleInputChange = (e) => {
     setText(e.target.value);
     if (!socket) return;
@@ -307,38 +335,90 @@ const ChatWindow = ({ conversation, onBack }) => {
   return (
     <div className="flex flex-1 flex-col h-full bg-slate-50 dark:bg-slate-950">
       {/* Header */}
-      <header className="flex items-center gap-3 px-4 md:px-6 py-3.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
-        <button
-          onClick={onBack}
-          className="md:hidden rounded-lg p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-        >
-          <ArrowLeft className="h-5 w-5" />
-        </button>
-        <UserAvatar
-          user={conversation.isGroup ? { fullName: conversation.groupName } : otherUser}
-          size="md"
-          showStatus={!conversation.isGroup}
-        />
-        <div className="min-w-0">
-          <h2 className="text-sm font-semibold truncate">
-            {conversation.isGroup ? conversation.groupName : otherUser?.fullName}
-          </h2>
-          <p className="text-xs text-slate-500">
-            {typingUser
-              ? `${typingUser} is typing...`
-              : conversation.isGroup
-              ? `${conversation.participants.length} members`
-              : otherUser?.isOnline
-              ? 'Online'
-              : otherUser?.lastSeen
-              ? `Last seen ${new Date(otherUser.lastSeen).toLocaleTimeString([], {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}`
-              : `@${otherUser?.username}`}
-          </p>
+      <header className="flex items-center justify-between gap-3 px-4 md:px-6 py-3.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            onClick={onBack}
+            className="md:hidden rounded-lg p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <ArrowLeft className="h-5 w-5" />
+          </button>
+          <UserAvatar
+            user={conversation.isGroup ? { fullName: conversation.groupName } : otherUser}
+            size="md"
+            showStatus={!conversation.isGroup}
+          />
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold truncate">
+              {conversation.isGroup ? conversation.groupName : otherUser?.fullName}
+            </h2>
+            <p className="text-xs text-slate-500 truncate">
+              {typingUser
+                ? `${typingUser} is typing...`
+                : conversation.isGroup
+                ? `${conversation.participants.length} members`
+                : otherUser?.isOnline
+                ? 'Online'
+                : otherUser?.lastSeen
+                ? `Last seen ${new Date(otherUser.lastSeen).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}`
+                : `@${otherUser?.username}`}
+            </p>
+          </div>
         </div>
+
+        <button
+          onClick={() => {
+            setSearchOpen((prev) => !prev);
+            setSearchQuery('');
+            setSearchResults([]);
+          }}
+          title="Search messages"
+          className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+        >
+          {searchOpen ? <X className="h-4 w-4" /> : <Search className="h-4 w-4" />}
+        </button>
       </header>
+
+      {/* Collapsible Search Bar */}
+      {searchOpen && (
+        <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 py-2.5 space-y-2">
+          <input
+            type="text"
+            autoFocus
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search in this conversation..."
+            className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-sm outline-none focus:border-indigo-500"
+          />
+          {searching && <p className="text-xs text-slate-400">Searching...</p>}
+          {!searching && searchQuery.trim() && searchResults.length === 0 && (
+            <p className="text-xs text-slate-400">No matching messages found.</p>
+          )}
+          {!searching && searchResults.length > 0 && (
+            <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">
+              {searchResults.map((res) => (
+                <div key={res._id} className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800/40">
+                  <div className="flex justify-between gap-2 text-slate-500 mb-0.5">
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      {res.senderId?.fullName || 'User'}
+                    </span>
+                    <span>
+                      {new Date(res.createdAt).toLocaleDateString([], {
+                        month: 'short',
+                        day: 'numeric',
+                      })}
+                    </span>
+                  </div>
+                  <p className="truncate">{res.text}</p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Messages */}
       <div className="flex-1 overflow-y-auto px-4 md:px-6 py-4 space-y-3">
