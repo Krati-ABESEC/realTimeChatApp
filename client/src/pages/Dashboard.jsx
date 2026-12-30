@@ -8,11 +8,18 @@ import ProfileModal from '../components/ProfileModal';
 import UserSearch from '../components/UserSearch';
 import ConversationItem from '../components/ConversationItem';
 import ChatWindow from '../components/ChatWindow';
+import { Users } from 'lucide-react';
+import { useSocket } from '../context/SocketContext';
+import GroupChatModal from '../components/GroupChatModal';
+import { Settings } from 'lucide-react';
+import SettingsModal from '../components/SettingsModal';
 
 const Dashboard = () => {
   const { user, logout } = useAuth();
+  const { socket } = useSocket();
   const {
     conversations,
+    setConversations,
     activeConversation,
     setActiveConversation,
     loadingConversations,
@@ -22,10 +29,67 @@ const Dashboard = () => {
 
   const [profileOpen, setProfileOpen] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
+  const [groupOpen, setGroupOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
     fetchConversations();
   }, [fetchConversations]);
+
+  useEffect(() => {
+    if (!socket) return;
+
+    const updatePresence = (userId, isOnline, lastSeen) => {
+      const patch = (conv) => ({
+        ...conv,
+        participants: conv.participants.map((p) =>
+          p._id === userId ? { ...p, isOnline, ...(lastSeen && { lastSeen }) } : p
+        ),
+      });
+
+      setConversations((prev) => prev.map(patch));
+      setActiveConversation((prev) => (prev ? patch(prev) : prev));
+    };
+
+    const handleOnline = ({ userId }) => updatePresence(userId, true);
+    const handleOffline = ({ userId, lastSeen }) =>
+      updatePresence(userId, false, lastSeen);
+
+    socket.on('user_online', handleOnline);
+    socket.on('user_offline', handleOffline);
+
+    return () => {
+      socket.off('user_online', handleOnline);
+      socket.off('user_offline', handleOffline);
+    };
+  }, [socket, setConversations, setActiveConversation]);
+
+  useEffect(() => {
+    if (!socket) return;
+
+    const handleNotify = (msg) => {
+      const senderId = msg.senderId?._id || msg.senderId;
+      if (senderId === user?._id) return;
+      if (activeConversation?._id === msg.conversationId) return;
+
+      const senderName = msg.senderId?.fullName || 'New message';
+      const preview =
+        msg.text || (msg.messageType === 'image' ? 'Sent an image' : 'Sent a file');
+
+      toast(`${senderName}: ${preview}`, { icon: '💬' });
+
+      if (
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted' &&
+        document.hidden
+      ) {
+        new Notification(senderName, { body: preview });
+      }
+    };
+
+    socket.on('receive_message', handleNotify);
+    return () => socket.off('receive_message', handleNotify);
+  }, [socket, user?._id, activeConversation?._id]);
 
   const handleSelectUser = async (selectedUser) => {
     try {
@@ -39,6 +103,8 @@ const Dashboard = () => {
   const handleLogout = async () => {
     try {
       await logout();
+      setActiveConversation(null);
+      setConversations([]);
       toast.success('Logged out');
     } catch {
       toast.error('Failed to log out');
@@ -72,11 +138,26 @@ const Dashboard = () => {
               {showSearch ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
             </button>
             <button
+              onClick={() => setGroupOpen(true)}
+              title="New group"
+              className="rounded-lg p-2 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <Users className="h-4 w-4" />
+            </button>
+            <button
               onClick={handleLogout}
               title="Logout"
               className="rounded-lg p-2 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
             >
               <LogOut className="h-4 w-4" />
+            </button>
+
+            <button
+              onClick={() => setSettingsOpen(true)}
+              title="Settings"
+              className="rounded-lg p-2 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+            <Settings className="h-4 w-4" />
             </button>
           </div>
         </div>
@@ -129,43 +210,12 @@ const Dashboard = () => {
       </aside>
 
       {/* CENTER CHAT AREA */}
-      <main className="hidden md:flex flex-1 flex-col">
+      <main className={`${activeConversation ? 'flex' : 'hidden md:flex'} flex-1 flex-col`}>
         {activeConversation ? (
-          <>
           <ChatWindow
             conversation={activeConversation}
             onBack={() => setActiveConversation(null)}
           />
-            <header className="flex items-center gap-3 px-6 py-3.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
-              <UserAvatar
-                user={
-                  activeConversation.isGroup
-                    ? { fullName: activeConversation.groupName }
-                    : otherUser
-                }
-                size="md"
-                showStatus={!activeConversation.isGroup}
-              />
-              <div>
-                <h2 className="text-sm font-semibold">
-                  {activeConversation.isGroup
-                    ? activeConversation.groupName
-                    : otherUser?.fullName}
-                </h2>
-                <p className="text-xs text-slate-500">
-                  {activeConversation.isGroup
-                    ? `${activeConversation.participants.length} members`
-                    : `@${otherUser?.username}`}
-                </p>
-              </div>
-            </header>
-
-            <div className="flex-1 flex items-center justify-center p-6 text-center">
-              <p className="text-sm text-slate-400">
-                Conversation ready. Real-time messaging will be connected in Phase 5!
-              </p>
-            </div>
-          </>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
             <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-100 dark:bg-indigo-950/60 text-indigo-600">
@@ -180,6 +230,15 @@ const Dashboard = () => {
       </main>
 
       <ProfileModal isOpen={profileOpen} onClose={() => setProfileOpen(false)} />
+      <GroupChatModal
+        isOpen={groupOpen}
+        onClose={() => setGroupOpen(false)}
+        onCreated={(group) => {
+          setConversations((prev) => [group, ...prev]);
+          setActiveConversation(group);
+        }}
+      />
+      <SettingsModal isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
   );
 };

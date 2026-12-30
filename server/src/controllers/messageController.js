@@ -55,15 +55,17 @@ export const getMessages = async (req, res, next) => {
 };
 
 // POST /api/messages/:conversationId - Send & save a message (supports replyTo)
+// POST /api/messages/:conversationId - Send text and/or file/image message
 export const sendMessage = async (req, res, next) => {
   try {
     const { conversationId } = req.params;
-    const { text, replyTo } = req.body;
+    const { text = '', replyTo } = req.body;
+    const file = req.file;
 
-    if (!text || !text.trim()) {
+    if (!text.trim() && !file) {
       return res.status(400).json({
         success: false,
-        message: 'Message text cannot be empty.',
+        message: 'Message text or an attachment is required.',
       });
     }
 
@@ -85,11 +87,26 @@ export const sendMessage = async (req, res, next) => {
       if (target) validReplyTo = target._id;
     }
 
+    let messageType = 'text';
+    let attachment = { url: '', filename: '', mimeType: '', size: 0 };
+
+    if (file) {
+      const baseUrl = `${req.protocol}://${req.get('host')}`;
+      messageType = file.mimetype.startsWith('image/') ? 'image' : 'file';
+      attachment = {
+        url: `${baseUrl}/uploads/${file.filename}`,
+        filename: file.originalname,
+        mimeType: file.mimetype,
+        size: file.size,
+      };
+    }
+
     let message = await Message.create({
       conversationId,
       senderId: req.user._id,
-      messageType: 'text',
+      messageType,
       text: text.trim(),
+      attachment,
       replyTo: validReplyTo,
       deliveredTo: [req.user._id],
       readBy: [req.user._id],

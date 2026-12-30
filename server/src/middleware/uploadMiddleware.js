@@ -41,3 +41,44 @@ export const uploadAvatar = multer({
   fileFilter: imageFilter,
   limits: { fileSize: 2 * 1024 * 1024 }, // 2 MB
 });
+
+const attachmentFilter = (_req, file, cb) => {
+  const allowedMimes = [
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'application/pdf',
+    'text/plain',
+    'application/msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/zip',
+  ];
+  const allowedExts = [
+    '.jpg',
+    '.jpeg',
+    '.png',
+    '.webp',
+    '.pdf',
+    '.txt',
+    '.doc',
+    '.docx',
+    '.zip',
+  ];
+  const ext = path.extname(file.originalname).toLowerCase();
+
+  if (allowedMimes.includes(file.mimetype) && allowedExts.includes(ext)) {
+    cb(null, true);
+  } else {
+    const err = new Error(
+      'Unsupported file type. Allowed: images (JPG, PNG, WEBP), PDF, TXT, DOC, DOCX, ZIP.'
+    );
+    err.statusCode = 400;
+    cb(err, false);
+  }
+};
+
+export const uploadAttachment = multer({
+  storage,
+  fileFilter: attachmentFilter,
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB
+});

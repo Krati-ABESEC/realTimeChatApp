@@ -9,7 +9,11 @@ import {
   X,
   Check,
   CheckCheck,
+  Paperclip,
+  FileText,
+  Download,
 } from 'lucide-react';
+
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
@@ -31,6 +35,11 @@ const ChatWindow = ({ conversation, onBack }) => {
   const [replyingTo, setReplyingTo] = useState(null);
   const [editingMessage, setEditingMessage] = useState(null);
 
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [filePreview, setFilePreview] = useState(null);
+  const [uploading, setUploading] = useState(false);
+  const fileInputRef = useRef(null);
+
   const bottomRef = useRef(null);
   const typingTimeoutRef = useRef(null);
 
@@ -43,6 +52,7 @@ const ChatWindow = ({ conversation, onBack }) => {
     let active = true;
     const fetchMessages = async () => {
       setLoading(true);
+      setMessages([]);
       setReplyingTo(null);
       setEditingMessage(null);
       setText('');
@@ -106,7 +116,7 @@ const ChatWindow = ({ conversation, onBack }) => {
       if (newMsg.conversationId !== conversation._id) return;
 
       setMessages((prev) => {
-        if (prev.some((m) => m._id === newMsg._id)) return prev;
+        if (prev.some((m) => String(m._id) === String(newMsg._id))) return prev;
         return [...prev, newMsg];
       });
 
@@ -202,14 +212,36 @@ const ChatWindow = ({ conversation, onBack }) => {
     }
   };
 
+  const handleFileChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      toast.error('File size must be under 10 MB.');
+      return;
+    }
+    setSelectedFile(file);
+    if (file.type.startsWith('image/')) {
+      setFilePreview(URL.createObjectURL(file));
+    } else {
+      setFilePreview(null);
+    }
+  };
+
+  const clearSelectedFile = () => {
+    if (filePreview) URL.revokeObjectURL(filePreview);
+    setSelectedFile(null);
+    setFilePreview(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
   const handleSend = async (e) => {
     e.preventDefault();
     const trimmed = text.trim();
-    if (!trimmed) return;
+    if (!trimmed && !selectedFile) return;
 
     socket?.emit('typing_stop', conversation._id);
 
-    // Edit flow
+    // Edit flow (text only)
     if (editingMessage) {
       try {
         const { data } = await api.put(`/messages/${editingMessage._id}`, {
@@ -226,19 +258,37 @@ const ChatWindow = ({ conversation, onBack }) => {
       return;
     }
 
-    // New message flow
+    // New message flow (supports optional file/image)
     const replyId = replyingTo?._id || null;
+    const fileToSend = selectedFile;
+
     setText('');
     setReplyingTo(null);
+    clearSelectedFile();
+    if (fileToSend) setUploading(true);
 
     try {
-      const { data } = await api.post(`/messages/${conversation._id}`, {
-        text: trimmed,
-        replyTo: replyId,
-      });
+      let data;
+      if (fileToSend) {
+        const formData = new FormData();
+        formData.append('file', fileToSend);
+        if (trimmed) formData.append('text', trimmed);
+        if (replyId) formData.append('replyTo', replyId);
+
+        const res = await api.post(`/messages/${conversation._id}`, formData, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+        });
+        data = res.data;
+      } else {
+        const res = await api.post(`/messages/${conversation._id}`, {
+          text: trimmed,
+          replyTo: replyId,
+        });
+        data = res.data;
+      }
 
       setMessages((prev) => {
-        if (prev.some((m) => m._id === data.message._id)) return prev;
+        if (prev.some((m) => String(m._id) === String(data.message._id))) return prev;
         return [...prev, data.message];
       });
 
@@ -249,6 +299,8 @@ const ChatWindow = ({ conversation, onBack }) => {
       );
     } catch (error) {
       toast.error(error.response?.data?.message || 'Failed to send message.');
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -278,6 +330,11 @@ const ChatWindow = ({ conversation, onBack }) => {
               ? `${conversation.participants.length} members`
               : otherUser?.isOnline
               ? 'Online'
+              : otherUser?.lastSeen
+              ? `Last seen ${new Date(otherUser.lastSeen).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}`
               : `@${otherUser?.username}`}
           </p>
         </div>
@@ -375,11 +432,57 @@ const ChatWindow = ({ conversation, onBack }) => {
                     </div>
                   )}
 
+                  {conversation.isGroup && !isMine && !msg.isDeleted && (
+                    <span className="block text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 mb-0.5">
+                      {msg.senderId?.fullName || 'User'}
+                    </span>
+                  )}
+
                   {/* Message Content */}
                   {msg.isDeleted ? (
                     <p className="italic opacity-70">This message was deleted</p>
                   ) : (
-                    <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                    <>
+                      {msg.messageType === 'image' && msg.attachment?.url && (
+                        <a
+                          href={msg.attachment.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="block mb-1.5"
+                        >
+                          <img
+                            src={msg.attachment.url}
+                            alt={msg.attachment.filename || 'Image'}
+                            className="max-h-60 w-auto rounded-xl object-cover"
+                          />
+                        </a>
+                        
+                      )}
+
+                      {msg.messageType === 'file' && msg.attachment?.url && (
+                        <a
+                          href={msg.attachment.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          download={msg.attachment.filename}
+                          className={`mb-1.5 flex items-center gap-2 rounded-xl px-3 py-2 text-xs ${
+                            isMine
+                              ? 'bg-indigo-700/60 text-white hover:bg-indigo-700'
+                              : 'bg-slate-100 dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:bg-slate-200 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          <FileText className="h-4 w-4 shrink-0" />
+                          <span className="truncate max-w-[160px]">
+                            {msg.attachment.filename || 'Download file'}
+                          </span>
+                          <Download className="h-3.5 w-3.5 shrink-0" />
+                        </a>
+                      )}
+
+                      {msg.text && (
+                        <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                      )}
+                    </>
                   )}
 
                   {/* Meta: time, edited, read receipts */}
@@ -442,6 +545,76 @@ const ChatWindow = ({ conversation, onBack }) => {
           </button>
         </div>
       )}
+
+      {/* File Preview Bar */}
+      {selectedFile && (
+        <div className="flex items-center justify-between gap-3 px-4 py-2 bg-slate-100 dark:bg-slate-800 border-t border-slate-200 dark:border-slate-700">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {filePreview ? (
+              <img
+                src={filePreview}
+                alt="Preview"
+                className="h-10 w-10 rounded-lg object-cover border border-slate-300 dark:border-slate-600"
+              />
+            ) : (
+              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-100 dark:bg-indigo-950 text-indigo-600">
+                <FileText className="h-5 w-5" />
+              </div>
+            )}
+            <div className="min-w-0">
+              <p className="text-xs font-medium truncate">{selectedFile.name}</p>
+              <p className="text-[11px] text-slate-500">
+                {(selectedFile.size / 1024).toFixed(1)} KB
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={clearSelectedFile}
+            className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Input Bar */}
+      <form
+        onSubmit={handleSend}
+        className="flex items-center gap-2 px-4 py-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800"
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp,application/pdf,.txt,.doc,.docx,.zip"
+          onChange={handleFileChange}
+          className="hidden"
+        />
+        {!editingMessage && (
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            title="Attach file or image"
+            className="flex h-10 w-10 items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <Paperclip className="h-5 w-5" />
+          </button>
+        )}
+        <input
+          type="text"
+          value={text}
+          onChange={handleInputChange}
+          placeholder={editingMessage ? 'Edit your message...' : 'Type a message...'}
+          className="flex-1 rounded-full border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-4 py-2.5 text-sm outline-none focus:border-indigo-500"
+        />
+        <button
+          type="submit"
+          disabled={uploading || (!text.trim() && !selectedFile)}
+          className="flex h-10 w-10 items-center justify-center rounded-full bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white transition-colors cursor-pointer"
+        >
+          <Send className="h-4 w-4" />
+        </button>
+      </form>
 
       {/* Input Bar */}
       <form
